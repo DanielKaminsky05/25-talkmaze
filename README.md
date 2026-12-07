@@ -151,3 +151,5 @@ Full details, coverage, and the role-gate auth matrix live in [`docs/testing-cov
 | [`docs/lessonspace-runtime-flows.md`](./docs/lessonspace-runtime-flows.md) | LessonSpace integration map |
 | [`docs/testing-coverage.md`](./docs/testing-coverage.md) | Test coverage, helpers, CI shape |
 | [`docs/repo-quality-audit.md`](./docs/repo-quality-audit.md) | Audit findings and tracked tech debt |
+
+
