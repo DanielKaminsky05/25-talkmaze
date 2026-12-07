@@ -1,10 +1,125 @@
 # TalkMaze
 
-TalkMaze is a tutoring platform that connects students with coaches for live 1-on-1 video lessons. It handles the full lifecycle: family signup and onboarding, subscription billing, automated coach–student matchmaking, scheduling, in-app messaging, lesson delivery over an external video room, progress tracking, and a rewards system.
+> A tutoring platform that connects students with coaches for live 1-on-1 video lessons — signup, billing, automated matchmaking, scheduling, messaging, lessons, and rewards, end to end.
 
-It is a [Next.js](https://nextjs.org) App Router application backed by Supabase, with Stripe for billing, LessonSpace for video, and Resend for transactional email.
+TalkMaze handles the full lifecycle of a tutoring business: family signup and onboarding,
+subscription billing, automated coach↔student matchmaking, scheduling with admin approval,
+in-app messaging, lesson delivery over an external video room, progress tracking, and a
+gamified rewards system. It's a [Next.js](https://nextjs.org) App Router application backed by
+Supabase, with Stripe for billing, LessonSpace for video, and Resend for transactional email.
 
-> For deeper architecture and conventions, read [`CLAUDE.md`](./CLAUDE.md) and the canonical docs in [`docs/`](./docs).
+> For deeper architecture and conventions, read [`CLAUDE.md`](./CLAUDE.md) and the canonical
+> docs in [`docs/`](./docs).
+
+![TalkMaze student dashboard](docs/images/student-dashboard.png)
+
+---
+
+## Table of contents
+
+- [Who uses it](#who-uses-it)
+- [Feature gallery](#feature-gallery)
+  - [Families — student](#families--student)
+  - [Families — parent](#families--parent)
+  - [Coach](#coach)
+  - [Admin](#admin)
+- [Stack](#stack)
+- [Architecture](#architecture)
+- [Core concepts](#core-concepts)
+- [Key domain flows](#key-domain-flows)
+- [Getting started](#getting-started)
+- [Commands](#commands)
+- [Testing](#testing)
+- [Screenshots](#screenshots)
+- [Documentation](#documentation)
+
+---
+
+## Who uses it
+
+One codebase serves four audiences, gated by a numeric `account.role` in middleware:
+
+| Role | Code | Sees |
+|---|---|---|
+| **Family** | `1` | A profile switcher between a **parent** profile and one or more **student** profiles, each with its own surfaces (billing & schedules for parents; lessons & rewards for students). |
+| **Coach** | `2` | Their assigned students, calendar, and reschedule queue. |
+| **Admin** | `3` | Platform operations: students, coaches, courses, assignments, billing plans, and the matchmaking approval queue. |
+
+Family accounts pick an **active profile** (stored in httpOnly cookies) that further gates what
+they can reach — e.g. a student without an active subscription is routed to `/payments`.
+
+---
+
+## Feature gallery
+
+### Families — student
+
+**Student dashboard** (`/student`) — a progress bar across the assigned course, the current
+lesson, a review card for the previous lesson, the next lesson, earned reward tokens, and an
+upcoming-schedule sidebar.
+
+![Student dashboard](docs/images/student-dashboard.png)
+
+**Lessons** (`/student/lessons`) — a course picker with a lesson grid: locked/unlocked state,
+per-lesson progress, and token awards. Each lesson opens to a detail page with the embedded
+LessonSpace video room, tasks, and coach feedback.
+
+![Student lessons library](docs/images/student-lessons.png)
+
+**Rewards** (`/student/reward`) — badges earned for course milestones and the collection of
+mystery tokens, with a clear unlocked/locked split.
+
+![Student rewards gallery](docs/images/student-reward.png)
+
+**Messaging** (`/message`) — conversation threads with the student's coach, unread badges, and
+timestamps.
+
+![In-app messaging](docs/images/messaging.png)
+
+### Families — parent
+
+**Parent dashboard** (`/parent`) — a card per child (grade, subscription status, lessons
+remaining), the combined upcoming-sessions list, and a visual attendance streak per student.
+
+![Parent dashboard](docs/images/parent-dashboard.png)
+
+**Schedule** (`/parent/schedule`) — a timezone-aware FullCalendar view of every child's sessions.
+
+![Parent schedule calendar](docs/images/parent-schedule.png)
+
+### Coach
+
+**Students** (`/coach` → `/coach/students`) — a split view: assignable student list on the left
+(search + pagination), selected-student detail (lessons, attendance, session history, notes) on
+the right.
+
+![Coach students split view](docs/images/coach-students.png)
+
+**Calendar** (`/coach/calendar`) — the coach's sessions and availability windows in a
+timezone-aware FullCalendar.
+
+![Coach calendar](docs/images/coach-calendar.png)
+
+### Admin
+
+**Students** (`/admin/students`) — paginated roster with a per-student detail panel: session
+calendar, attendance summary, and subscription status.
+
+![Admin student management](docs/images/admin-students.png)
+
+**Pending bookings** (`/admin/pending`) — the heart of operations. Auto-matchmaking proposes
+coach↔student pairings as `pending`; an admin reviews the proposed coach, start date, and a
+preview of the sessions that would be created, then approves (which materializes concrete
+`sessions` rows and activates the slot), edits, or declines — all DST-aware.
+
+![Admin pending bookings approval queue](docs/images/admin-pending.png)
+
+**Payment plans** (`/admin/payment-plans`) — CRUD over subscription plans (price, class count,
+renewal period) kept in sync with Stripe prices, with an archive toggle for retired plans.
+
+![Admin billing plans](docs/images/admin-payment-plans.png)
+
+---
 
 ## Stack
 
@@ -20,31 +135,142 @@ It is a [Next.js](https://nextjs.org) App Router application backed by Supabase,
 - **Testing:** Vitest (unit + integration), Playwright (screenshots), MSW
 - **Package manager:** npm
 
-## Getting Started
+---
+
+## Architecture
+
+```
+ Browser (role-gated UI, App Router)
+        │
+        ▼
+ src/middleware.ts  — auth refresh · role gate (1/2/3) · active-profile gate · subscription gate
+        │
+        ▼
+ src/app/api/**  — REST handlers grouped by RESOURCE, each a four-stage contract:
+        │          requireRole → Zod .strict() → assertOwns* → execute
+        ▼
+ src/lib/<domain>/server/  — business workflows (auth, payments, scheduling, lessons, …)
+        │
+        ▼
+ src/services/*  — pure SDK/HTTP adapters (Supabase · Stripe · LessonSpace · Resend)
+        │
+        ▼
+ Supabase Postgres (RLS) ·  Stripe ·  LessonSpace ·  Resend
+```
+
+**Layering rules (ESLint-enforced):**
+
+- Nothing under `src/**` may import from `src/app/api/**` — route handlers are HTTP endpoints,
+  not a shared module. Shared logic lives in `src/lib/<domain>/`.
+- Adapters in `src/services/**` are SDK/HTTP only — no DB access, no business logic, no cookie
+  writes. Workflows live in `src/lib/<domain>/server/` and call *into* services, never the
+  reverse.
+- The path alias `@/*` resolves to the repo root, so imports carry the explicit `src/` segment:
+  `@/src/lib/...`.
+
+**Project structure:**
+
+```
+src/
+  app/              Next.js App Router
+    (public)/       login, signup, password reset, payments/checkout
+    (protected)/
+      (families)/   student & parent surfaces + /profiles, /onboarding, /message
+      coach/        coach dashboard (students, calendar, reschedule-requests, messaging)
+      admin/        admin dashboard (students, coaches, courses, assignments, pending, plans)
+    api/            REST handlers, grouped by RESOURCE (never by audience)
+  components/        shared UI (ui/ = shadcn primitives, common/ = composite)
+  lib/              app-specific domain logic (auth, payments, scheduling, …)
+  services/         third-party SDK adapters (supabase, stripe, lessonspace, …) — adapter-only
+  utils/            cross-domain helpers
+docs/               canonical architecture & contract docs (+ images/)
+tests/              unit + integration tests, screenshot harness
+supabase/           config.toml + migrations
+```
+
+### Route collocation
+
+Each route segment under `src/app/` may colocate route-private code in underscore-prefixed
+folders (not routed by Next): `_components/`, `_hooks/`, `_context/`, `_lib/`, `_types/`, plus
+`actions.ts` for route-scoped server actions. `loading.tsx` always renders `<PageSpinner />`.
+
+---
+
+## Core concepts
+
+### Roles & access control
+
+Auth + RBAC run in `src/middleware.ts` on every request. The `account.role` code gates routes
+(`1` family, `2` coach, `3` admin). Family users select an **active profile** (`student` or
+`parent`) stored in httpOnly cookies, which further gates access. Webhook routes bypass both
+auth layers and verify signatures instead.
+
+### API contract
+
+Every gated route follows a four-stage shape: **`requireRole` → Zod `.strict()` validation →
+`assertOwns*` ownership check → execute.** List endpoints return named collections
+(`{ students: [...] }`), entity endpoints return `{ student: {...} }`, and errors return
+`{ error: string }` with a proper status code. Clients never hard-code `/api/...` strings —
+they build URLs from the typed registry in `src/lib/api/routes.ts`. The spec is canonical in
+[`docs/api-contract.md`](./docs/api-contract.md), [`docs/api-auth.md`](./docs/api-auth.md), and
+[`docs/api-ownership.md`](./docs/api-ownership.md).
+
+### Supabase clients
+
+Three clients in `src/services/supabase/` — pick by context:
+
+- `client.ts` — browser client, use in Client Components.
+- `server.ts` — cookie-wired server client, the default on the server (Server Components, Route
+  Handlers, Server Actions).
+- `service.ts` — service-role client that bypasses RLS; **legitimately used only in webhooks**.
+
+---
+
+## Key domain flows
+
+- **Signup → onboarding → payment → matchmaking** is a deliberate lazy chain: signup creates
+  minimal rows; the Stripe customer is created in `/api/checkout`; the LessonSpace room and
+  coach assignment happen only after the `invoice.paid` webhook.
+- **Matchmaking** (`assignCoachToStudent`) walks the student's weekly availability, steps
+  candidate start times in 10-minute increments, round-robins across eligible coaches, and
+  reserves a weekly slot as `pending`. Admin approval materializes concrete `sessions` rows and
+  activates the slot. DST is handled by re-anchoring wall-clock time per week in the slot's
+  timezone.
+- **Subscriptions** support upgrade/downgrade via Stripe `SubscriptionSchedule` (a two-phase
+  schedule confirmed off-session with a `SetupIntent`), with a 28-day refund window.
+- **LessonSpace video** rooms are provisioned on first paid invoice; student and coach get
+  distinct participant launch URLs, and session summaries arrive via a signature-correlated
+  webhook.
+
+See [`docs/data-model.md`](./docs/data-model.md), [`docs/payments-flow.md`](./docs/payments-flow.md),
+[`docs/matchmaking.md`](./docs/matchmaking.md), and
+[`docs/lessonspace-runtime-flows.md`](./docs/lessonspace-runtime-flows.md).
+
+---
+
+## Getting started
 
 ### Prerequisites
 
-- Node.js 20+
-- npm
-- [Supabase CLI](https://supabase.com/docs/guides/cli) (for type generation and local integration tests)
+- Node.js 20+ and npm
+- [Supabase CLI](https://supabase.com/docs/guides/cli) (type generation + local integration/screenshots)
+- Docker (for the local Supabase stack)
 
 ### Setup
 
 ```bash
 npm install
-cp .env.example .env.local   # create this file; see Environment variables below
-npm run dev
+cp .env.example .env.local   # fill in the values below
+npm run dev                  # http://localhost:3000
 ```
-
-Open [http://localhost:3000](http://localhost:3000).
 
 ### Environment variables
 
-Create `.env.local` with the following:
+Create `.env.local` with:
 
 | Variable | Purpose |
 | --- | --- |
-| `NEXT_PUBLIC_SITE_URL` | Base URL used for building absolute links / redirects |
+| `NEXT_PUBLIC_SITE_URL` | Base URL for absolute links / redirects |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase browser (publishable) key |
 | `SUPABASE_SERVICE_ROLE_KEY` | Service-role key — **server/webhooks only**, bypasses RLS |
@@ -55,7 +281,10 @@ Create `.env.local` with the following:
 | `LESSONSPACE_WEBHOOK_URL` | Callback URL registered with LessonSpace rooms |
 | `RESEND_API_KEY` | Resend transactional email key |
 
-Integration tests additionally require a `.env.test` file and a running local Supabase instance — see [`docs/testing-coverage.md`](./docs/testing-coverage.md).
+Integration tests and the screenshot harness additionally require a `.env.test` file and a
+running local Supabase instance — see [`docs/testing-coverage.md`](./docs/testing-coverage.md).
+
+---
 
 ## Commands
 
@@ -71,71 +300,46 @@ npm run test:integration  # vitest integration tests (needs `supabase start` + .
 npm run test:coverage     # unit tests with v8 coverage
 ```
 
-CI runs both test suites on every push and PR (`.github/workflows/test.yml`). Unit tests run unconditionally; integration tests are skipped on draft PRs.
+CI runs both test suites on every push and PR (`.github/workflows/test.yml`). Unit tests run
+unconditionally; integration tests are skipped on draft PRs.
 
-> `gen-types` has the Supabase project ID hard-coded. There is no Prettier — formatting is handled by ESLint only.
+> `gen-types` has the Supabase project ID hard-coded. There is no Prettier — formatting is
+> handled by ESLint only.
 
-## Project structure
-
-```
-src/
-  app/              Next.js App Router
-    (public)/       login, signup, password reset, payments/paywall
-    (protected)/
-      (families)/   student/parent: lessons, message, onboarding, parent, profiles, reward, student
-      coach/        coach dashboard
-      admin/        admin dashboard
-    api/            REST handlers, grouped by RESOURCE (never by audience)
-  components/        shared UI (ui/ = shadcn primitives, common/ = composite)
-  lib/              app-specific domain logic (auth, payments, scheduling, ...)
-  services/         third-party SDK adapters (supabase, lessonspace, ...) — adapter-only
-  utils/            cross-domain helpers
-docs/               canonical architecture & contract docs
-tests/              unit + integration tests
-```
-
-### Route collocation
-
-Each route segment under `src/app/` may colocate route-private code using underscore-prefixed folders (not routed by Next): `_components/`, `_hooks/`, `_context/`, `_lib/`, `_types/`, plus `actions.ts` for route-scoped server actions. Keep `_lib/` flat while small; split into `_lib/server/`, `_lib/utils/` as it grows. `loading.tsx` always renders `<PageSpinner />`.
-
-### Layering rules (enforced by ESLint)
-
-- Nothing under `src/**` may import from `@/src/app/api/**` — route handlers are HTTP endpoints, not a shared module. Put shared logic in `src/lib/<domain>/`.
-- Adapters in `src/services/**` are SDK/HTTP only — no DB access, no business logic, no cookie writes. Business workflows live in `src/lib/<domain>/server/` and call into `src/services/*` (not the reverse).
-- The path alias `@/*` resolves to the repo root, so imports include the explicit `src/` segment: `@/src/lib/...`.
-
-## Core concepts
-
-### Roles & access control
-
-Auth + RBAC run in middleware (`src/middleware.ts`) on every request. The `account.role` numeric code drives gating: `1` = family (parent/student), `2` = coach, `3` = admin. Family users select an **active profile** (`student` or `parent`), stored in httpOnly cookies, which further gates access (e.g. a student without an active subscription is routed to `/payments`). Webhook routes bypass both auth layers and verify signatures instead.
-
-### API contract
-
-Every gated route follows a four-stage shape: **`requireRole` → Zod `.strict()` validation → `assertOwns*` ownership check → execute.** List endpoints return named collections (`{ students: [...] }`), entity endpoints return `{ student: {...} }`, and errors return `{ error: string }` with a proper status code. Clients never hard-code `/api/...` strings — they build URLs from the typed registry in `src/lib/api/routes.ts`. The spec is canonical in [`docs/api-contract.md`](./docs/api-contract.md), [`docs/api-auth.md`](./docs/api-auth.md), and [`docs/api-ownership.md`](./docs/api-ownership.md).
-
-### Supabase clients
-
-Three clients in `src/services/supabase/` — pick by context:
-
-- `client.ts` — browser client, use in Client Components.
-- `server.ts` — cookie-wired server client, the default on the server (Server Components, Route Handlers, Server Actions).
-- `service.ts` — service-role client that bypasses RLS; **legitimately used only in webhooks**.
-
-### Key domain flows
-
-- **Signup → onboarding → payment → matchmaking** is a deliberate lazy chain: signup creates minimal rows; the Stripe customer is created in `/api/checkout`; the LessonSpace room and coach assignment happen only after `invoice.paid`.
-- **Matchmaking** (`assignCoachToStudent`) reserves a weekly slot as `pending`; admin approval materializes concrete `sessions` rows and activates the slot. DST is handled by re-anchoring wall-clock time per week.
-- **Subscriptions** support upgrade/downgrade via Stripe `SubscriptionSchedule` with a 28-day refund window.
-
-See [`docs/data-model.md`](./docs/data-model.md), [`docs/payments-flow.md`](./docs/payments-flow.md), [`docs/matchmaking.md`](./docs/matchmaking.md), and [`docs/lessonspace-runtime-flows.md`](./docs/lessonspace-runtime-flows.md).
+---
 
 ## Testing
 
-- **Unit** (`npm run test:unit`) — no database, fast feedback.
-- **Integration/contract** (`npm run test:integration`) — runs against a local Supabase instance; each test uses `beforeEach(resetAll)` and asserts side effects via helpers in `tests/helpers/`.
+- **Unit** (`npm run test:unit`) — no database, fast feedback. Auth helpers, ownership checks,
+  the matchmaking algorithm, timezone/DST handling, refund policy.
+- **Integration / contract** (`npm run test:integration`) — runs against a local Supabase
+  instance; each test uses `beforeEach(resetAll)` and asserts side effects via helpers in
+  `tests/helpers/`. Webhook contract tests keep signature verification **real** while mocking
+  the Stripe SDK.
 
-Full details, coverage, and the role-gate auth matrix live in [`docs/testing-coverage.md`](./docs/testing-coverage.md).
+Full details, coverage, and the role-gate auth matrix live in
+[`docs/testing-coverage.md`](./docs/testing-coverage.md).
+
+---
+
+## Screenshots
+
+The images above are captured by a Playwright harness that seeds a local Supabase DB, logs in as
+each role, and screenshots the real pages at the responsive breakpoints
+(`scripts/screenshots/`).
+
+```bash
+supabase start                      # local stack (needs Docker)
+npm run screenshots:dev             # dev server against .env.test  (separate terminal)
+npm run screenshots:setup           # seed data + save a storageState per role
+npm run screenshots:batch -- --routes=tests/screenshots/routes-readme.json
+# output: tests/screenshots/output/<role>/<path>/desktop.png  →  copied into docs/images/
+```
+
+See `scripts/screenshots/capture.ts` for single-route, batch, and programmatic modes and the
+five breakpoints.
+
+---
 
 ## Documentation
 
@@ -151,5 +355,3 @@ Full details, coverage, and the role-gate auth matrix live in [`docs/testing-cov
 | [`docs/lessonspace-runtime-flows.md`](./docs/lessonspace-runtime-flows.md) | LessonSpace integration map |
 | [`docs/testing-coverage.md`](./docs/testing-coverage.md) | Test coverage, helpers, CI shape |
 | [`docs/repo-quality-audit.md`](./docs/repo-quality-audit.md) | Audit findings and tracked tech debt |
-
-
