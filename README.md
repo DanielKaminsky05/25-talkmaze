@@ -19,8 +19,10 @@ Supabase, with Stripe for billing, LessonSpace for video, and Resend for transac
 
 - [Who uses it](#who-uses-it)
 - [Feature gallery](#feature-gallery)
-  - [Families — student](#families--student)
-  - [Families — parent](#families--parent)
+  - [Sign in](#sign-in)
+  - [Student](#student)
+  - [Parent](#parent)
+  - [Billing](#billing)
   - [Coach](#coach)
   - [Admin](#admin)
 - [Stack](#stack)
@@ -42,7 +44,7 @@ One codebase serves four audiences, gated by a numeric `account.role` in middlew
 | Role | Code | Sees |
 |---|---|---|
 | **Family** | `1` | A profile switcher between a **parent** profile and one or more **student** profiles, each with its own surfaces (billing & schedules for parents; lessons & rewards for students). |
-| **Coach** | `2` | Their assigned students, calendar, and reschedule queue. |
+| **Coach** | `2` | Their assigned students, calendar, reschedule queue, and messages. |
 | **Admin** | `3` | Platform operations: students, coaches, courses, assignments, billing plans, and the matchmaking approval queue. |
 
 Family accounts pick an **active profile** (stored in httpOnly cookies) that further gates what
@@ -52,72 +54,113 @@ they can reach — e.g. a student without an active subscription is routed to `/
 
 ## Feature gallery
 
-### Families — student
+### Sign in
 
-**Student dashboard** (`/student`) — a progress bar across the assigned course, the current
-lesson, a review card for the previous lesson, the next lesson, earned reward tokens, and an
-upcoming-schedule sidebar.
+A family signs up or logs in; auth is handled by Supabase and gated in middleware.
+
+| Login | Sign up |
+|---|---|
+| ![Login](docs/images/login.png) | ![Sign up](docs/images/signup.png) |
+
+### Student
+
+The learner's surfaces — a dashboard with the current lesson and upcoming schedule, a
+course-by-course lessons library, a lesson detail page (video room + tasks + feedback), a
+rewards gallery, profile, and messaging with their coach.
+
+**Dashboard** (`/student`) — progress across the active course, the current/next lesson, earned
+tokens, and the upcoming-session sidebar.
 
 ![Student dashboard](docs/images/student-dashboard.png)
 
-**Lessons** (`/student/lessons`) — a course picker with a lesson grid: locked/unlocked state,
-per-lesson progress, and token awards. Each lesson opens to a detail page with the embedded
-LessonSpace video room, tasks, and coach feedback.
+**Lessons** (`/student/lessons`) — a course picker with a lesson grid: unlocked, in-progress,
+and locked lessons with token awards.
 
 ![Student lessons library](docs/images/student-lessons.png)
 
-**Rewards** (`/student/reward`) — badges earned for course milestones and the collection of
-mystery tokens, with a clear unlocked/locked split.
+**Lesson detail** (`/student/lessons/[slug]`) — the embedded LessonSpace video room, pre/post
+lesson task cards, and progress.
 
-![Student rewards gallery](docs/images/student-reward.png)
+![Student lesson detail](docs/images/lesson-detail.png)
 
-**Messaging** (`/message`) — conversation threads with the student's coach, unread badges, and
-timestamps.
+**Rewards** (`/student/reward`) — mystery tokens and course-completion badges, unlocked vs locked.
 
-![In-app messaging](docs/images/messaging.png)
+![Student rewards](docs/images/student-reward.png)
 
-### Families — parent
+**Messaging & profile**
 
-**Parent dashboard** (`/parent`) — a card per child (grade, subscription status, lessons
-remaining), the combined upcoming-sessions list, and a visual attendance streak per student.
+| Messages (`/message`) | Profile (`/student/profile`) |
+|---|---|
+| ![Messaging](docs/images/messaging.png) | ![Student profile](docs/images/student-profile.png) |
+
+### Parent
+
+The parent manages the family: children, schedules, billing, and their own profile.
+
+**Dashboard** (`/parent`) — a card per child (grade, subscription status, sessions remaining),
+the combined upcoming schedule, and a visual attendance streak.
 
 ![Parent dashboard](docs/images/parent-dashboard.png)
 
-**Schedule** (`/parent/schedule`) — a timezone-aware FullCalendar view of every child's sessions.
+**Schedule, lessons, profiles & profile**
 
-![Parent schedule calendar](docs/images/parent-schedule.png)
+| Schedule (`/parent/schedule`) | Lessons (`/parent/lessons`) |
+|---|---|
+| ![Parent schedule](docs/images/parent-schedule.png) | ![Parent lessons](docs/images/parent-lessons.png) |
+| **Profile selector (`/profiles`)** | **Parent profile (`/parent/profile`)** |
+| ![Profiles](docs/images/profiles.png) | ![Parent profile](docs/images/parent-profile.png) |
+
+### Billing
+
+Stripe-backed subscriptions. Families pick a plan and pay through Stripe Elements; the
+subscription, LessonSpace room, and coach assignment are provisioned after `invoice.paid`.
+
+**Plans** (`/payments`) — plan selection / renewal, read from the `plans` table.
+
+![Billing plans](docs/images/payments.png)
+
+**Checkout** (`/payments/checkout`) — the Stripe Elements card form (test mode shown).
+
+![Stripe checkout](docs/images/checkout.png)
 
 ### Coach
 
-**Students** (`/coach` → `/coach/students`) — a split view: assignable student list on the left
-(search + pagination), selected-student detail (lessons, attendance, session history, notes) on
-the right.
+**Students** (`/coach` → `/coach/students`) — a split view: assignable students on the left
+(search + pagination), the selected student's full detail on the right (bio, active course,
+progress, sessions remaining, attendance, parent).
 
-![Coach students split view](docs/images/coach-students.png)
+![Coach student detail](docs/images/coach-student-detail.png)
 
-**Calendar** (`/coach/calendar`) — the coach's sessions and availability windows in a
-timezone-aware FullCalendar.
+**Per-student lessons & attendance**
 
-![Coach calendar](docs/images/coach-calendar.png)
+| Lessons (`/coach/students/[id]/lessons`) | Attendance (`/coach/students/[id]/attendance`) |
+|---|---|
+| ![Coach student lessons](docs/images/coach-student-lessons.png) | ![Coach student attendance](docs/images/coach-student-attendance.png) |
+
+**Calendar, messages & reschedule queue**
+
+| Calendar (`/coach/calendar`) | Messages (`/coach/message`) | Reschedule requests |
+|---|---|---|
+| ![Coach calendar](docs/images/coach-calendar.png) | ![Coach messages](docs/images/coach-messages.png) | ![Coach reschedule requests](docs/images/coach-reschedule.png) |
 
 ### Admin
 
-**Students** (`/admin/students`) — paginated roster with a per-student detail panel: session
-calendar, attendance summary, and subscription status.
+Platform operations. The signature screen is **Pending bookings**, where auto-matchmaking's
+proposals are reviewed against a preview calendar before approval materializes real sessions.
 
-![Admin student management](docs/images/admin-students.png)
+**Pending bookings** (`/admin/pending`)
 
-**Pending bookings** (`/admin/pending`) — the heart of operations. Auto-matchmaking proposes
-coach↔student pairings as `pending`; an admin reviews the proposed coach, start date, and a
-preview of the sessions that would be created, then approves (which materializes concrete
-`sessions` rows and activates the slot), edits, or declines — all DST-aware.
+![Admin pending bookings](docs/images/admin-pending.png)
 
-![Admin pending bookings approval queue](docs/images/admin-pending.png)
+**Students, coaches, courses, assignments & plans**
 
-**Payment plans** (`/admin/payment-plans`) — CRUD over subscription plans (price, class count,
-renewal period) kept in sync with Stripe prices, with an archive toggle for retired plans.
-
-![Admin billing plans](docs/images/admin-payment-plans.png)
+| Students (`/admin/students`) | Coaches (`/admin/coaches`) |
+|---|---|
+| ![Admin students](docs/images/admin-students.png) | ![Admin coaches](docs/images/admin-coaches.png) |
+| **Courses (`/admin/courses`)** | **Assignments (`/admin/assignments`)** |
+| ![Admin courses](docs/images/admin-courses.png) | ![Admin assignments](docs/images/admin-assignments.png) |
+| **Payment plans (`/admin/payment-plans`)** | |
+| ![Admin payment plans](docs/images/admin-payment-plans.png) | |
 
 ---
 
@@ -324,20 +367,20 @@ Full details, coverage, and the role-gate auth matrix live in
 
 ## Screenshots
 
-The images above are captured by a Playwright harness that seeds a local Supabase DB, logs in as
-each role, and screenshots the real pages at the responsive breakpoints
-(`scripts/screenshots/`).
+The images above are captured by a Playwright harness (`scripts/screenshots/`) that seeds a
+local Supabase DB, logs in as each role, and screenshots the real pages at the responsive-spec
+breakpoints.
 
 ```bash
 supabase start                      # local stack (needs Docker)
 npm run screenshots:dev             # dev server against .env.test  (separate terminal)
 npm run screenshots:setup           # seed data + save a storageState per role
-npm run screenshots:batch -- --routes=tests/screenshots/routes-readme.json
-# output: tests/screenshots/output/<role>/<path>/desktop.png  →  copied into docs/images/
+npm run screenshots:batch -- --routes=<routes.json>
+# output: tests/screenshots/output/<role>/<path>/<breakpoint>.png
 ```
 
 See `scripts/screenshots/capture.ts` for single-route, batch, and programmatic modes and the
-five breakpoints.
+five breakpoints (`mobile-sm` → `desktop`).
 
 ---
 
