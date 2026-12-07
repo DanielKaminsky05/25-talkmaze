@@ -21,6 +21,7 @@ Supabase, with Stripe for billing, LessonSpace for video, and Resend for transac
 - [Highlights](#highlights)
 - [Stack](#stack)
 - [Architecture](#architecture)
+- [Data model](#data-model)
 - [Core concepts](#core-concepts)
 - [Key domain flows](#key-domain-flows)
 - [Getting started](#getting-started)
@@ -157,6 +158,208 @@ supabase/           config.toml + migrations
 Each route segment under `src/app/` may colocate route-private code in underscore-prefixed
 folders (not routed by Next): `_components/`, `_hooks/`, `_context/`, `_lib/`, `_types/`, plus
 `actions.ts` for route-scoped server actions. `loading.tsx` always renders `<PageSpinner />`.
+
+---
+
+## Data model
+
+24 Postgres tables. `account` (role `1`/`2`/`3`) is the identity root; a family account fans out
+into one `parents` row and many `students`, while coaches and admins are their own `account`
+rows. Students enrol in `courses` (a linked list of `lessons`), get matched to coaches
+(`coach_students`, `booked_slots` → `sessions`), subscribe through `plans`
+(`student_subscriptions`, Stripe-backed), message via `conversations`/`messages`, and earn
+`badges`/`tokens`. Full narrative in [`docs/data-model.md`](./docs/data-model.md).
+
+```mermaid
+erDiagram
+  account {
+    uuid id PK
+    text email
+    int role "1=family 2=coach 3=admin"
+    text stripe_customer_id
+  }
+  parents {
+    uuid id PK
+    uuid account_id FK
+    text first_name
+    text profile_access_pin
+  }
+  coaches {
+    uuid id PK
+    uuid account_id FK
+    text first_name
+  }
+  students {
+    uuid id PK
+    uuid account_id FK
+    uuid active_course_id FK
+    text first_name
+    bool is_setup_complete
+  }
+  coach_students {
+    uuid coach_id FK
+    uuid student_id FK
+  }
+  courses {
+    uuid id PK
+    text title
+    uuid head_lesson_id FK
+    uuid tail_lesson_id FK
+  }
+  lessons {
+    uuid id PK
+    uuid course_id FK
+    text slug
+    uuid prev_lesson
+    uuid next_lesson
+  }
+  course_assignment {
+    uuid id PK
+    uuid course_id FK
+    uuid student_id FK
+    int progress
+    bool isActive
+  }
+  lesson_progress {
+    uuid id PK
+    uuid student_id FK
+    uuid lesson_id FK
+    int status "0/1/2"
+  }
+  lesson_summaries {
+    uuid id PK
+    uuid student_id FK
+    uuid lesson_id FK
+  }
+  lesson_tasks {
+    uuid id PK
+    uuid lesson_id FK
+    uuid student_id FK
+  }
+  sessions {
+    int id PK
+    uuid coach_id FK
+    uuid student_id FK
+    timestamptz start_time
+    text reschedule_status
+  }
+  session_attendance {
+    uuid id PK
+    int session_id FK
+    uuid student_id FK
+    uuid coach_id FK
+    text status
+  }
+  booked_slots {
+    uuid id PK
+    uuid coach_id FK
+    uuid student_id FK
+    int weekday
+    text status "pending/active"
+  }
+  coach_availabilities {
+    uuid id PK
+    uuid coach_id FK
+    int weekday
+  }
+  student_availabilities {
+    uuid id PK
+    uuid student_id FK
+    int weekday
+  }
+  plans {
+    uuid id PK
+    text name
+    int cents
+    int classes
+    text stripe_price_id
+  }
+  student_subscriptions {
+    uuid id PK
+    uuid student_id FK
+    uuid account_id FK
+    uuid plan_id FK
+    uuid pending_plan_id FK
+    text status
+  }
+  conversations {
+    uuid id PK
+    uuid coach_id FK
+    uuid profile_id "student|parent"
+    text profile_type
+  }
+  messages {
+    uuid id PK
+    uuid conversation_id FK
+    uuid sender_id FK
+    text body
+  }
+  badges {
+    uuid id PK
+    uuid course_id FK
+    text title
+  }
+  student_badges {
+    uuid student_id FK
+    uuid badge_id FK
+    timestamptz awarded_at
+  }
+  tokens {
+    uuid id PK
+    uuid lesson_id
+    text code
+  }
+  student_tokens {
+    uuid student_id FK
+    uuid token_id FK
+  }
+
+  account ||--o{ parents : "account_id"
+  account ||--o{ coaches : "account_id"
+  account ||--o{ students : "account_id"
+  account ||--o{ messages : "sender_id"
+  account ||--o{ student_subscriptions : "account_id"
+
+  students ||--o{ coach_students : "student_id"
+  coaches  ||--o{ coach_students : "coach_id"
+
+  courses  ||--o{ lessons : "course_id"
+  lessons  ||--o{ courses : "head_lesson_id"
+  lessons  ||--o{ courses : "tail_lesson_id"
+  courses  ||--o{ students : "active_course_id"
+  courses  ||--o{ course_assignment : "course_id"
+  students ||--o{ course_assignment : "student_id"
+
+  lessons  ||--o{ lesson_progress : "lesson_id"
+  students ||--o{ lesson_progress : "student_id"
+  lessons  ||--o{ lesson_summaries : "lesson_id"
+  students ||--o{ lesson_summaries : "student_id"
+  lessons  ||--o{ lesson_tasks : "lesson_id"
+  students ||--o{ lesson_tasks : "student_id"
+
+  coaches  ||--o{ sessions : "coach_id"
+  students ||--o{ sessions : "student_id"
+  sessions ||--o{ session_attendance : "session_id"
+  students ||--o{ session_attendance : "student_id"
+  coaches  ||--o{ session_attendance : "coach_id"
+  coaches  ||--o{ booked_slots : "coach_id"
+  students ||--o{ booked_slots : "student_id"
+  coaches  ||--o{ coach_availabilities : "coach_id"
+  students ||--o{ student_availabilities : "student_id"
+
+  plans    ||--o{ student_subscriptions : "plan_id"
+  plans    ||--o{ student_subscriptions : "pending_plan_id"
+  students ||--o{ student_subscriptions : "student_id"
+
+  coaches       ||--o{ conversations : "coach_id"
+  conversations ||--o{ messages : "conversation_id"
+
+  courses  ||--o{ badges : "course_id"
+  badges   ||--o{ student_badges : "badge_id"
+  students ||--o{ student_badges : "student_id"
+  tokens   ||--o{ student_tokens : "token_id"
+  students ||--o{ student_tokens : "student_id"
+```
 
 ---
 
